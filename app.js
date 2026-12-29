@@ -1,16 +1,14 @@
-// ---------- Constantes BLE de Meshtastic ----------
 const SVC  = '6ba1b218-15a8-461f-9fa8-5dcae273eafd';
-const TO   = 'f75c76d2-129e-4dad-a1dd-7866124401e7'; // app -> radio (write)
-const FROM = '2c55e69e-4993-11ed-b878-0242ac120002'; // radio -> app (read)
-const NUM  = 'ed9da18c-a800-4f66-a670-aa7547e34453'; // aviso de datos nuevos (notify)
-const BC   = 0xFFFFFFFF;                             // broadcast
+const TO   = 'f75c76d2-129e-4dad-a1dd-7866124401e7';
+const FROM = '2c55e69e-4993-11ed-b878-0242ac120002';
+const NUM  = 'ed9da18c-a800-4f66-a670-aa7547e34453';
+const BC   = 0xFFFFFFFF;                             
 
 const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const nodes = new Map();
 let dev, chTo, chFrom, myNum = 0, busy = false, again = false;
 
-// ---------- Protobuf mínimo (solo lo necesario) ----------
 const vi   = n => { const o = []; n >>>= 0; while (n > 127) { o.push(n & 127 | 128); n >>>= 7; } o.push(n); return o; };
 const fVar = (f, v) => [f << 3, ...vi(v)];
 const fFix = (f, v) => [f << 3 | 5, v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
@@ -31,12 +29,10 @@ function parse(b) {
   return o;
 }
 
-// ---------- Cola GATT (Chrome no permite operaciones simultáneas) ----------
 let q = Promise.resolve();
 const gatt = f => { const r = q.then(f); q = r.catch(() => {}); return r; };
 const write = bytes => gatt(() => chTo.writeValueWithResponse(new Uint8Array(bytes)));
 
-// ---------- Nodos y mensajes ----------
 const user = b => { const u = parse(b), s = k => u[k] ? dec.decode(u[k][0]) : ''; return { long: s(2), short: s(3) }; };
 const name = n => nodes.get(n)?.short || nodes.get(n)?.long || '!' + n.toString(16).padStart(8, '0');
 
@@ -63,23 +59,22 @@ function addMsg(text, mine, who, direct) {
   $('msgs').scrollTop = 1e9;
 }
 
-// ---------- Recepción ----------
 function handle(bytes) {
   const r = parse(bytes);
-  if (r[3]) myNum = parse(r[3][0])[1]?.[0] || 0;                       // MyNodeInfo
-  if (r[4]) {                                                          // NodeInfo
+  if (r[3]) myNum = parse(r[3][0])[1]?.[0] || 0;                       
+  if (r[4]) {                                                          
     const n = parse(r[4][0]);
     if (n[1] && n[2]) { nodes.set(n[1][0], user(n[2][0])); renderNodes(); }
   }
-  if (r[2]) {                                                          // MeshPacket
+  if (r[2]) {                                                          
     const m = parse(r[2][0]), d = m[4] && parse(m[4][0]);
     if (d && d[2]) {
       const port = d[1]?.[0], from = m[1]?.[0] || 0;
-      if (port === 1) addMsg(dec.decode(d[2][0]), false, name(from), m[2]?.[0] !== BC); // texto
-      if (port === 4 && from) { nodes.set(from, user(d[2][0])); renderNodes(); }       // nodeinfo
+      if (port === 1) addMsg(dec.decode(d[2][0]), false, name(from), m[2]?.[0] !== BC);
+      if (port === 4 && from) { nodes.set(from, user(d[2][0])); renderNodes(); }       
     }
   }
-  if (r[7]) { setStatus('Conectado: ' + name(myNum)); enable(true); renderNodes(); }  // config lista
+  if (r[7]) { setStatus('Conectado: ' + name(myNum)); enable(true); renderNodes(); }  
 }
 
 async function drain() {
@@ -98,21 +93,20 @@ async function drain() {
   busy = false;
 }
 
-// ---------- Envío ----------
 async function send() {
   const t = $('txt').value.trim();
   if (!t) return;
   const to = +$('dest').value;
-  const data = [...fVar(1, 1), ...fLen(2, [...enc.encode(t)])];        // portnum=TEXT, payload
+  const data = [...fVar(1, 1), ...fLen(2, [...enc.encode(t)])];        
   const pkt = [
     ...fFix(2, to),
     ...fLen(4, data),
-    ...fFix(6, Math.random() * 0xFFFFFFFF >>> 0 || 1),                 // id del paquete
-    ...fVar(9, 3),                                                     // hop_limit
-    ...(to === BC ? [] : fVar(10, 1))                                  // want_ack si es directo
+    ...fFix(6, Math.random() * 0xFFFFFFFF >>> 0 || 1),                 
+    ...fVar(9, 3),                                                     
+    ...(to === BC ? [] : fVar(10, 1))                                  
   ];
   try {
-    await write(fLen(1, pkt));                                         // ToRadio.packet
+    await write(fLen(1, pkt));                                         
     addMsg(t, true, to === BC ? 'Todos' : name(to), to !== BC);
     $('txt').value = '';
     updateCount();
@@ -120,7 +114,6 @@ async function send() {
   } catch (e) { setStatus('Error al enviar: ' + e.message); }
 }
 
-// ---------- Conexión ----------
 const setStatus = s => $('status').textContent = s;
 const enable = on => {
   $('txt').disabled = $('btnSend').disabled = !on;
@@ -131,7 +124,6 @@ const enable = on => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let linking = false;
 
-// Abre la conexión GATT y arranca la sincronización con el nodo
 async function link() {
   const srv = await dev.gatt.connect();
   await sleep(1000);
@@ -139,14 +131,13 @@ async function link() {
   chTo = await s.getCharacteristic(TO);
   chFrom = await s.getCharacteristic(FROM);
   const cn = await s.getCharacteristic(NUM);
-  // Esta lectura exige conexión cifrada: aquí se dispara el emparejamiento (PIN)
   setStatus('Emparejando… si pide PIN, es el que muestra la pantalla del Heltec');
   const first = await gatt(() => chFrom.readValue());
   if (first.byteLength) handle(new Uint8Array(first.buffer, first.byteOffset, first.byteLength));
   await cn.startNotifications();
   cn.addEventListener('characteristicvaluechanged', drain);
   nodes.clear(); myNum = 0;
-  await write(fVar(3, 1234));                                          // want_config_id
+  await write(fVar(3, 1234));                                          
   $('btnConn').textContent = 'Desconectar';
   setStatus('Sincronizando…');
   await drain();
@@ -158,7 +149,6 @@ async function connect() {
   } catch (e) { setStatus('Desconectado'); return; }
   if (!dev.__listening) { dev.addEventListener('gattserverdisconnected', onDisc); dev.__listening = true; }
 
-  // Al emparejar por primera vez el Heltec suele cortar una vez; el 2.º intento ya entra
   let last;
   linking = true;
   for (let i = 1; i <= 3; i++) {
@@ -187,10 +177,9 @@ function onDisc() {
 
 $('btnConn').onclick = () => dev?.gatt?.connected ? dev.gatt.disconnect() : connect();
 $('btnSend').onclick = send;
-$('txt').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) send(); };  // sin 'return false': eso bloqueaba el teclado
+$('txt').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) send(); };  
 $('dest').onchange = () => $('txt').focus();
 
-// Límite por BYTES (Meshtastic admite ~233 por mensaje; con tildes y emojis un caracter ocupa 2-4 bytes)
 const MAX = 200;
 function updateCount() {
   const t = $('txt'), chars = [...t.value];
@@ -202,12 +191,11 @@ function updateCount() {
 }
 $('txt').oninput = updateCount;
 
-// Si escribes con el teclado de la PC en cualquier parte de la página, el texto va al cuadro de mensaje
 document.addEventListener('keydown', e => {
   const t = $('txt');
   if (t.disabled || document.activeElement === t) return;
   if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
-  e.preventDefault();                                   // escribimos la letra nosotros, sin depender del foco
+  e.preventDefault();                                   
   t.focus();
   t.value += e.key;
   updateCount();
